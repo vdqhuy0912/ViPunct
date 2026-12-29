@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+artifacts/
+*.egg-info/
+
+data/raw/
+data/wiki_vi/
+.DS_Store
+.env
+.env.*
+*.pt
+*.onnx
+*.safetensors

@@ -1,0 +1,29 @@
+[project]
+name = "vipunct-small"
+version = "0.1.0"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+    "torch>=2.6",
+    "numpy",
+    "pyyaml",
+    "onnx",
+    "onnxruntime>=1.20",
+    "tensorboard>=2.22.0",
+    "tqdm>=4.70.2",
+]
+
+[project.scripts]
+vipunct = "vipunct.cli:main"
+
+[dependency-groups]
+dataset = [
+    "pyarrow>=27.0.0",
+]
+dev = ["pytest", "ruff"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vipunct"]
