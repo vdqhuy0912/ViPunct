@@ -13,3 +13,5 @@ data/wiki_vi/
 *.pt
 *.onnx
 *.safetensors
+
+data/wiki_vi_expanded/

@@ -1,4 +1,3 @@
-import hashlib
 import json
 import math
 import random
@@ -13,7 +12,7 @@ from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from .data import MODES, samples, split_data, vocabulary
+from .data import MODES, dataset_sha256, samples, split_data, vocabulary
 from .model import ViPunctSmall
 from .text import IGNORE
 
@@ -249,8 +248,7 @@ def train(args):
     print(
         f"device {device} | precision {precision} | Loading {args.data} ...", flush=True
     )
-    with Path(args.data).open("rb") as file:
-        digest = hashlib.file_digest(file, "sha256").hexdigest()
+    digest = dataset_sha256(args.data)
     splits, data = split_data(args.data, args.seed)
     meta = {
         "config": cfg,
@@ -276,6 +274,7 @@ def train(args):
     )
     scaler = torch.amp.GradScaler("cuda", enabled=precision == "fp16")
     start, best, stale = 0, -1, 0
+    best_restore = -1
     state = None
     if args.resume:
         state = torch.load(path / "last.pt", map_location="cpu", weights_only=True)
@@ -284,6 +283,7 @@ def train(args):
                 "Resume requires the same data, seed, model configuration and batch size"
             )
         start, best, stale = state["epoch"], state["best"], state["stale"]
+        best_restore = state.get("best_restore", -1)
         if start >= args.epochs:
             print(f"Already finished {start} epochs")
             return
@@ -345,11 +345,14 @@ def train(args):
                 batch_size=args.batch_size,
             )
             score = sum(r["model"]["macro_f1"] for r in report.values()) / len(report)
+            restore = report["restore"]["model"]["macro_f1"]
+            restore_improved = restore > best_restore
+            best_restore = max(restore, best_restore)
             improved = score > best
             best = max(score, best)
             stale = 0 if improved else stale + 1
             print(
-                f"epoch {epoch} loss {loss:.4f} dev {score:.4f} best {best:.4f} stale {stale}",
+                f"epoch {epoch} loss {loss:.4f} dev {score:.4f} best {best:.4f} restore {restore:.4f} best_restore {best_restore:.4f} stale {stale}",
                 flush=True,
             )
             log_epoch(log, report, epoch, loss, score)
@@ -364,16 +367,15 @@ def train(args):
                 "batch_size": args.batch_size,
                 "stale": stale,
                 "best": best,
+                "best_restore": best_restore,
                 "dev": report,
             }
             if improved:
                 save_atomic(checkpoint, path / "best.pt")
-                save_atomic(model.state_dict(), path / "model.pt")
-                tmp = path / "meta.json.tmp"
-                tmp.write_text(
-                    json.dumps({**meta, "epoch": epoch}, ensure_ascii=False, indent=2)
-                )
-                tmp.replace(path / "meta.json")
+                save_inference(model, meta, epoch, path)
+            if restore_improved:
+                save_inference(model, meta, epoch, path / "restore")
+                print(f"Saved best restore in {path}/restore", flush=True)
             save_atomic(checkpoint, path / "last.pt")
             print(
                 f"Saved {path}/last.pt" + (" and best.pt" if improved else ""),
@@ -385,6 +387,14 @@ def train(args):
                     flush=True,
                 )
                 break
+
+
+def save_inference(model, meta, epoch, path):
+    path.mkdir(parents=True, exist_ok=True)
+    save_atomic(model.state_dict(), path / "model.pt")
+    tmp = path / "meta.json.tmp"
+    tmp.write_text(json.dumps({**meta, "epoch": epoch}, ensure_ascii=False, indent=2))
+    tmp.replace(path / "meta.json")
 
 
 def load_model(path, meta):

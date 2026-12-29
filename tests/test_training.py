@@ -80,7 +80,7 @@ def test_resume_and_early_stop(tmp_path, monkeypatch):
         log_every=1,
     )
     monkeypatch.setattr(
-        training, "evaluate", lambda *a, **k: {"clean": {"model": {"macro_f1": 0.5}}}
+        training, "evaluate", lambda *a, **k: {"restore": {"model": {"macro_f1": 0.5}}}
     )
     training.train(args)
 
@@ -88,6 +88,8 @@ def test_resume_and_early_stop(tmp_path, monkeypatch):
         return torch.load(args.out / name, weights_only=True, map_location="cpu")
 
     expected = load("last.pt")
+    assert expected["best_restore"] == 0.5
+    assert (args.out / "restore" / "model.pt").exists()
     assert expected["epoch"] == 2 and load("best.pt")["epoch"] == 1
     # Simulate interruption just after epoch one, with unchanged schedule.
     (args.out / "last.pt").write_bytes((args.out / "best.pt").read_bytes())

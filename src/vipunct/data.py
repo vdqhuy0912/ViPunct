@@ -1,3 +1,4 @@
+import hashlib
 import json
 import random
 from collections import Counter
@@ -26,24 +27,57 @@ def split_ids(docs, seed):
     return {"train": keys[2 * k :], "dev": keys[:k], "test": keys[k : 2 * k]}
 
 
+def dataset_sha256(path):
+    path = Path(path)
+    if not path.is_dir():
+        with path.open("rb") as file:
+            return hashlib.file_digest(file, "sha256").hexdigest()
+    digest = hashlib.sha256()
+    for name in ("train", "dev", "test"):
+        with (path / f"{name}.jsonl").open("rb") as file:
+            digest.update(hashlib.file_digest(file, "sha256").digest())
+    return digest.hexdigest()
+
+
 def split_data(path, seed):
-    with Path(path).open(encoding="utf8") as source:
-        return read_data(source, seed)
-
-
-def read_data(source, seed):
-    docs = {}
+    path = Path(path)
+    if not path.is_dir():
+        with path.open(encoding="utf8") as source:
+            return read_data(source, seed)
+    ids, data = {}, {}
+    assigned = set()
+    # Read evaluation splits first so overlaps fail before any training.
     seen = set()
+    for name in ("dev", "test", "train"):
+        with (path / f"{name}.jsonl").open(encoding="utf8") as source:
+            docs = read_docs(source, seen, strict=True)
+        if not docs or not assigned.isdisjoint(docs):
+            raise ValueError(f"Empty split or overlapping doc_id in {name}")
+        assigned.update(docs)
+        ids[name] = list(docs)
+        data[name] = [row for rows in docs.values() for row in rows]
+    return ids, data
+
+
+def read_docs(source, seen, *, strict=False):
+    docs = {}
     for line in source:
         if not line.strip():
             continue
         row = json.loads(line)
         tokens = tokenize(row["text"])
         key = tuple(t.key for t in tokens)
+        if strict and key in seen:
+            raise ValueError(f"Duplicate paragraph in explicit splits: {row['doc_id']}")
         if key in seen or not any(t.label != IGNORE for t in tokens):
             continue
         seen.add(key)
         docs.setdefault(row["doc_id"], []).append(tokens)
+    return docs
+
+
+def read_data(source, seed):
+    docs = read_docs(source, set())
     ids = split_ids(docs, seed)
     return ids, {
         name: [t for i in group for t in docs[i]] for name, group in ids.items()

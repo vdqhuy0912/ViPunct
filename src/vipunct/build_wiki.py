@@ -141,11 +141,11 @@ def select(pages, limit, seed):
     return rows
 
 
-def pages_from_file(path, seed):
+def pages_from_file(path, seed, expected_digest=SHA256):
     import pyarrow.parquet as pq
 
     with path.open("rb") as f:
-        if hashlib.file_digest(f, "sha256").hexdigest() != SHA256:
+        if hashlib.file_digest(f, "sha256").hexdigest() != expected_digest:
             raise ValueError("Unexpected Wikipedia shard SHA256")
     parquet = pq.ParquetFile(path)
     groups = list(range(parquet.num_row_groups))

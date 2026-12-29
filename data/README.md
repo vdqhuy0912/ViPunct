@@ -32,3 +32,26 @@ uv run --group dataset python -m vipunct.build_wiki --seed 42 --limit 40000
 ```
 
 SHA-256 của corpus.jsonl bản này là `76a72e850511cd6b5a35099e2d0b0c96ca235b0ea391d000865ac170ad8204e9`.
+
+## Tập train mở rộng với dev/test cố định
+
+`data/wiki_vi_expanded/` giữ nguyên train v1 rồi bổ sung đoạn từ cùng snapshot. Trình tạo duyệt tối đa bốn phần
+Parquet và dừng khi đủ số đoạn. Bản 100.000 đoạn đạt mục tiêu ngay ở phần 0. Đoạn bổ sung cần có ít nhất một dấu phẩy được phép
+sửa hoặc từ hai dấu chấm được phép sửa. Giới hạn hai đoạn mỗi bài. Trình tạo
+loại bài thuộc dev/test và loại đoạn trùng theo quy tắc chữ số, câu dài và
+chuỗi 14 token của v1. Dev và test được sao chép nguyên byte.
+
+Tạo dữ liệu v1 theo hướng dẫn trên, rồi tải ba phần còn lại và mở rộng.
+
+```sh
+for i in 1 2 3; do
+  curl -fL --retry 3 -o "data/raw/vi-${i}.parquet" \
+    "https://huggingface.co/datasets/wikimedia/wikipedia/resolve/main/20231101.vi/train-0000${i}-of-00004.parquet"
+done
+uv run --locked --group dataset python -m vipunct.expand_wiki --train-target 100000
+```
+
+Trình tạo kiểm tra SHA-256 từng phần sử dụng. Tệp stats.json ghi số đoạn
+thực tế và SHA-256 của từng tập. Truyền cả thư mục qua
+`--data data/wiki_vi_expanded` để giữ nguyên ranh giới tập. Có thể chép ba
+tệp JSONL đã tạo lên server để dùng trực tiếp.

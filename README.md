@@ -4,7 +4,7 @@ Mô hình PyTorch dự đoán dấu chấm, dấu phẩy hoặc không dấu sau
 
 ## Các phiên bản mô hình
 
-ViPunct-Small là phiên bản hiện có. ViPunct-Medium và ViPunct-Large là hai hướng mở rộng dự kiến. Các phiên bản có thể dùng chung tokenizer, mã huấn luyện và công cụ đánh giá. Mỗi kích thước dùng một tệp YAML trong [configs](configs/) và một thư mục checkpoint riêng.
+ViPunct-Small có checkpoint baseline. ViPunct-Medium có cấu hình huấn luyện. ViPunct-Large là hướng mở rộng dự kiến. Các phiên bản có thể dùng chung tokenizer, mã huấn luyện và công cụ đánh giá. Mỗi kích thước dùng một tệp YAML trong [configs](configs/) và một thư mục checkpoint riêng.
 
 ## Huấn luyện trên server
 

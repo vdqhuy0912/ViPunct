@@ -57,3 +57,36 @@ uv run vipunct evaluate --data data/wiki_vi/corpus.jsonl --out artifacts/wiki_sm
 ```
 
 Xuất lại ONNX sau khi model.pt thay đổi. Trọng số ONNX INT8 dùng cho suy luận CPU, độc lập với FP16/BF16 khi train.
+
+## Thử nghiệm khôi phục dấu trên Wikipedia
+
+Cấu hình `small.yaml` giữ tỷ lệ restore 30% của baseline.
+Cấu hình `small-restore.yaml` dùng cùng kiến trúc với restore 60%.
+Cấu hình `medium.yaml` dùng cùng tỷ lệ augment với Small 60% và tăng encoder
+lên 6 lớp, hidden 256, FFN 1.024. Cả hai dùng cửa sổ 256 và từ vựng 16.000.
+
+Chạy ba thí nghiệm với thư mục đầu ra riêng. Xem cách tạo dữ liệu mở rộng
+trong [data/README.md](data/README.md).
+
+```sh
+DEVICE=cuda CONFIG=configs/small-restore.yaml OUT=artifacts/small_restore_v1 ./train.sh
+DEVICE=cuda CONFIG=configs/small-restore.yaml DATA=data/wiki_vi_expanded OUT=artifacts/small_restore_expanded ./train.sh
+DEVICE=cuda CONFIG=configs/medium.yaml DATA=data/wiki_vi_expanded OUT=artifacts/medium_expanded ./train.sh
+```
+
+Mỗi lần train lưu bản tốt nhất theo macro-F1 trung bình 8 chế độ tại thư mục
+đầu ra chính. Thư mục con `restore/` chứa bản tốt nhất theo macro-F1 của
+riêng chế độ xóa hết dấu, gồm model.pt và meta.json. Early stopping vẫn
+theo trung bình 8 chế độ. last.pt lưu hai điểm tốt nhất để resume.
+
+Để so sánh, đánh giá cả hai bản trong cùng lần train trên cùng dev.
+
+```sh
+uv run vipunct evaluate --data data/wiki_vi_expanded --out artifacts/small_restore_expanded --split dev --batch-size 64
+uv run vipunct evaluate --data data/wiki_vi_expanded --out artifacts/small_restore_expanded/restore --split dev --batch-size 64
+uv run vipunct export --out artifacts/small_restore_expanded/restore
+```
+
+Chỉ dùng test sau khi chốt mô hình. Giữ cố định batch size khi so Small với
+Medium và dùng cùng ngân sách huấn luyện. Khi so tập v1 với tập mở rộng,
+ghi lại số bước optimizer vì cùng số epoch sẽ tạo số bước khác nhau.
