@@ -1,5 +1,6 @@
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from .data import split_data
@@ -70,6 +71,12 @@ def main():
     args = parser.parse_args()
     if args.command == "train" and min(args.num_workers, args.patience) < 0:
         parser.error("num-workers and patience must be nonnegative")
+    if args.command == "evaluate":
+        print(
+            f"Evaluating {args.split} with {args.backend} | checkpoint {args.out}",
+            file=sys.stderr,
+            flush=True,
+        )
     if getattr(args, "backend", "torch") == "torch" or args.command == "evaluate":
         import torch
 
@@ -94,8 +101,16 @@ def main():
     if args.command == "benchmark":
         result = benchmark(meta, run, args)
     else:
+        print(f"Loading {args.data} ...", file=sys.stderr, flush=True)
         ids, data = split_data(args.data, meta["seed"])
         if ids != meta["splits"]:
             parser.error("Document split differs from training")
-        result = evaluate(data[args.split], meta, run, batch_size=args.batch_size)
+        result = evaluate(
+            data[args.split],
+            meta,
+            run,
+            progress=True,
+            split=args.split,
+            batch_size=args.batch_size,
+        )
     print(json.dumps(result, indent=2))

@@ -44,7 +44,7 @@ def metrics(gold, pred):
 
 
 @torch.inference_mode()
-def evaluate(rows, meta, run, *, progress=False, batch_size=16):
+def evaluate(rows, meta, run, *, progress=False, split="dev", batch_size=16):
     report = {}
     for index, mode in enumerate(MODES, 1):
         items = sorted(
@@ -52,22 +52,21 @@ def evaluate(rows, meta, run, *, progress=False, batch_size=16):
             key=lambda item: len(item[0]),
         )
         loader = DataLoader(items, batch_size=batch_size, collate_fn=batch)
+        total = len(loader)
+        prefix = f"{split} {index}/{len(MODES)} {mode}"
+        interactive = progress and sys.stderr.isatty()
         if progress:
-            print(
-                f"dev {index}/{len(MODES)} {mode} | {len(loader)} batches", flush=True
-            )
+            print(f"{prefix} | {total} batches", file=sys.stderr, flush=True)
         gold, pred, base = [], [], []
-        for ids, marks, targets in tqdm(
-            loader,
-            desc=mode,
-            leave=False,
-            disable=not (progress and sys.stderr.isatty()),
-        ):
+        batches = tqdm(loader, desc=mode, leave=False, disable=not interactive)
+        for step, (ids, marks, targets) in enumerate(batches, 1):
             labels = torch.as_tensor(run(ids, marks, batched=True))
             keep = targets != IGNORE
             gold.extend(targets[keep].tolist())
             pred.extend(labels[keep].tolist())
             base.extend(marks[keep].tolist())
+            if progress and not interactive and (step in (1, total) or step % 10 == 0):
+                print(f"{prefix} | batch {step}/{total}", file=sys.stderr, flush=True)
         report[mode] = {"model": metrics(gold, pred), "unchanged": metrics(gold, base)}
     return report
 
