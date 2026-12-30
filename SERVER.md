@@ -90,3 +90,41 @@ uv run vipunct export --out artifacts/small_restore_expanded/restore
 Chỉ dùng test sau khi chốt mô hình. Giữ cố định batch size khi so Small với
 Medium và dùng cùng ngân sách huấn luyện. Khi so tập v1 với tập mở rộng,
 ghi lại số bước optimizer vì cùng số epoch sẽ tạo số bước khác nhau.
+
+## Fine-tune BamiBERT với đầu BiLSTM–CRF của PhoPunct
+
+Module `vipunct.phopunct` dùng encoder [BamiBERT của Qualcomm](https://huggingface.co/Qualcomm-AI-Research/BamiBERT)
+và đầu dự đoán dựa trên [PhoPunct](https://github.com/aisia-research-lab/PhoPunct)
+(commit `56d5245`, MIT). Xem [Nguyen và cộng sự, 2026](https://arxiv.org/abs/2607.02259)
+về BamiBERT và các điều khoản BSD-3-Clause-Clear cùng Qualcomm Responsible AI License
+trên trang mô hình.
+
+Bài thử `restore` dùng văn bản viết thường đã bỏ dấu phân cách như Medium.
+Tokenizer của BamiBERT mã hóa từng tiếng kèm khoảng trắng phía trước từ tiếng
+thứ hai trong mỗi cửa sổ. BiLSTM đọc subword đầu của từng tiếng được phép
+sửa, CRF chọn chuỗi nhãn NONE, COMMA, PERIOD. Giới hạn 256 subword gồm cả
+hai token đặc biệt để kiểm soát bộ nhớ khi so sánh với các lượt chạy trước.
+Các vị trí được bảo vệ vẫn cung cấp ngữ cảnh cho encoder.
+
+Trên Kaggle, bật GPU và Internet. Model công khai, tải tự động trong lần
+chạy đầu tiên. Chạy từ thư mục ViPunct chứa dữ liệu Wikipedia mở rộng.
+Để thử nhanh, thêm `--limit 32`, chọn `--epochs 1` và `--out artifacts/bamibert_smoke`.
+
+```sh
+uv run --locked --group phopunct python -m vipunct.phopunct train \
+  --data data/wiki_vi_expanded --out artifacts/bamibert \
+  --device cuda --batch-size 4 --epochs 8 --gradient-checkpointing
+```
+
+Mô hình tốt nhất theo macro-F1 trên dev được lưu vào best.pt. Giữ cả thư mục
+đầu ra để có cấu hình và tokenizer. Sau khi chốt mô hình, đánh giá trên test.
+
+```sh
+uv run --locked --group phopunct python -m vipunct.phopunct evaluate \
+  --data data/wiki_vi_expanded --out artifacts/bamibert --split test --device cuda
+uv run --locked --group phopunct python -m vipunct.phopunct predict \
+  --out artifacts/bamibert --device cuda "nếu trời mưa tôi sẽ ở nhà"
+```
+
+So `restore.model.macro_f1` với kết quả ViPunct-Medium trên cùng tập test.
+Để dùng checkpoint encoder đã tải sẵn, truyền `--backbone /duong/dan/model` khi train.

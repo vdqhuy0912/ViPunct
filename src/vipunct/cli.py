@@ -1,6 +1,7 @@
 import argparse
 import json
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from .data import split_data
@@ -59,6 +60,11 @@ def main():
             p.add_argument("text")
         if name == "evaluate":
             p.add_argument("--split", choices=["train", "dev", "test"], default="dev")
+            p.add_argument(
+                "--errors-jsonl",
+                type=Path,
+                help="Create a JSONL file with every incorrect gap prediction",
+            )
         if name == "benchmark":
             p.add_argument("--runs", type=positive, default=1000)
             p.add_argument("--warmup", type=positive, default=100)
@@ -105,12 +111,19 @@ def main():
         ids, data = split_data(args.data, meta["seed"])
         if ids != meta["splits"]:
             parser.error("Document split differs from training")
-        result = evaluate(
-            data[args.split],
-            meta,
-            run,
-            progress=True,
-            split=args.split,
-            batch_size=args.batch_size,
+        error_output = (
+            args.errors_jsonl.open("x", encoding="utf8")
+            if args.errors_jsonl
+            else nullcontext()
         )
+        with error_output as errors:
+            result = evaluate(
+                data[args.split],
+                meta,
+                run,
+                progress=True,
+                split=args.split,
+                batch_size=args.batch_size,
+                errors=errors,
+            )
     print(json.dumps(result, indent=2))

@@ -43,14 +43,23 @@ def metrics(gold, pred):
 
 
 @torch.inference_mode()
-def evaluate(rows, meta, run, *, progress=False, split="dev", batch_size=16):
+def evaluate(
+    rows, meta, run, *, progress=False, split="dev", batch_size=16, errors=None
+):
     report = {}
     for index, mode in enumerate(MODES, 1):
         items = sorted(
-            samples(rows, meta, random.Random(meta["seed"]), mode),
+            samples(
+                rows,
+                meta,
+                random.Random(meta["seed"]),
+                mode,
+                with_context=errors is not None,
+            ),
             key=lambda item: len(item[0]),
         )
-        loader = DataLoader(items, batch_size=batch_size, collate_fn=batch)
+        model_inputs = items if errors is None else [item[:3] for item in items]
+        loader = DataLoader(model_inputs, batch_size=batch_size, collate_fn=batch)
         total = len(loader)
         prefix = f"{split} {index}/{len(MODES)} {mode}"
         interactive = progress and sys.stderr.isatty()
@@ -64,6 +73,30 @@ def evaluate(rows, meta, run, *, progress=False, split="dev", batch_size=16):
             gold.extend(targets[keep].tolist())
             pred.extend(labels[keep].tolist())
             base.extend(marks[keep].tolist())
+            if errors is not None:
+                for i, j in ((labels != targets) & keep).nonzero().tolist():
+                    row_index, start, tokens = items[(step - 1) * batch_size + i][3]
+                    expected = targets[i, j].item()
+                    predicted = labels[i, j].item()
+                    names = ("NONE", "COMMA", "PERIOD")
+                    error = {
+                        "split": split,
+                        "mode": mode,
+                        "row_index": row_index,
+                        "token_index": start + j,
+                        "token": tokens[j].key,
+                        "left": " ".join(t.key for t in tokens[max(0, j - 8) : j]),
+                        "right": " ".join(t.key for t in tokens[j + 1 : j + 9]),
+                        "input": names[marks[i, j].item()],
+                        "expected": names[expected],
+                        "predicted": names[predicted],
+                        "type": "missing"
+                        if predicted == 0
+                        else "extra"
+                        if expected == 0
+                        else "wrong_type",
+                    }
+                    errors.write(json.dumps(error, ensure_ascii=False) + "\n")
             if progress and not interactive and (step in (1, total) or step % 10 == 0):
                 print(f"{prefix} | batch {step}/{total}", file=sys.stderr, flush=True)
         report[mode] = {"model": metrics(gold, pred), "unchanged": metrics(gold, base)}

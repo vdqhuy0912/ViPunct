@@ -138,23 +138,29 @@ def corrupt(tokens, mode, rng):
     return marks
 
 
-def samples(rows, meta, rng, mode=None):
+def samples(rows, meta, rng, mode=None, *, with_context=False):
     cfg = meta["config"]
     weights = cfg.get(
         "augmentation", dict(zip(MODES, (30, 10, 10, 10, 10, 10, 10, 10)))
     )
-    for row in rows:
+    for row_index, row in enumerate(rows):
+        crop_start = 0
         noise = mode or rng.choices(list(weights), list(weights.values()))[0]
         if noise == "random_crop":
             # Keep the real label at a mid-sentence cut; never add a period.
             ends = [i + 1 for i, t in enumerate(row[:-1]) if i >= 3 and t.label == 0]
             if ends:
                 end = rng.choice(ends)
-                row = row[rng.randint(0, end // 3) : end]
+                crop_start = rng.randint(0, end // 3)
+                row = row[crop_start:end]
             noise = "restore"
         ids = [meta["vocab"].get(t.key, 1) for t in row]
         marks = corrupt(row, noise, rng)
         for a, b, l, r in windows(len(row), cfg["max_length"], cfg["overlap"]):
             targets = [row[i].label if l <= i < r else IGNORE for i in range(a, b)]
             if any(y != IGNORE for y in targets):
-                yield ids[a:b], marks[a:b], targets
+                item = (ids[a:b], marks[a:b], targets)
+                if with_context:
+                    yield (*item, (row_index, crop_start + a, row[a:b]))
+                else:
+                    yield item

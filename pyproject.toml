@@ -20,6 +20,10 @@ dataset = [
     "pyarrow>=27.0.0",
 ]
 dev = ["pytest", "ruff"]
+phopunct = [
+    "pytorch-crf==0.7.2",
+    "transformers>=4.57,<5",
+]
 
 [build-system]
 requires = ["hatchling"]
