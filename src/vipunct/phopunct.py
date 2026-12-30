@@ -148,7 +148,7 @@ def loader(examples, pad_id, batch_size, *, shuffle=False):
 
 
 @torch.no_grad()
-def score(model, data, device, pad_id):
+def score(model, data, device, pad_id, *, predictions=None):
     model.eval()
     gold, pred = [], []
     for step, (ids, starts, labels, lengths) in enumerate(data, 1):
@@ -163,7 +163,42 @@ def score(model, data, device, pad_id):
                 file=sys.stderr,
                 flush=True,
             )
+    if predictions is not None:
+        predictions.extend(pred)
     return {"model": metrics(gold, pred), "unchanged": metrics(gold, [0] * len(gold))}
+
+
+def write_predictions(path, split, records, predictions):
+    # Sequential evaluation emits editable gaps in paragraph order across all chunks.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as directory:
+        temp = Path(directory) / "predictions.jsonl"
+        offset = 0
+        with temp.open("w", encoding="utf8") as output:
+            for index, (doc_id, text, tokens) in enumerate(records):
+                labels = [token.label for token in tokens]
+                errors = 0
+                for i, token in enumerate(tokens):
+                    if token.label != IGNORE:
+                        labels[i] = predictions[offset]
+                        errors += labels[i] != token.label
+                        offset += 1
+                record = {
+                    "split": split,
+                    "row_index": index,
+                    "doc_id": doc_id,
+                    "input": " ".join(token.key for token in tokens),
+                    "ground_truth": text,
+                    "predict": render(text, tokens, labels),
+                    "num_errors": errors,
+                }
+                output.write(json.dumps(record, ensure_ascii=False) + "\n")
+        if offset != len(predictions):
+            raise ValueError(
+                "Prediction count differs from the number of editable gaps"
+            )
+        temp.replace(path)
+    print(f"Saved {len(records)} predictions to {path}", file=sys.stderr, flush=True)
 
 
 def pretrained_encoder(backbone):
@@ -463,6 +498,11 @@ def main():
             p.add_argument("--log-every", type=int, default=50)
             p.add_argument("--gradient-checkpointing", action="store_true")
         elif name == "evaluate":
+            p.add_argument(
+                "--predictions-jsonl",
+                type=Path,
+                help="Write input, ground truth and prediction for every paragraph",
+            )
             p.add_argument("--split", choices=["dev", "test"], default="dev")
         else:
             p.add_argument("text")
@@ -490,17 +530,16 @@ def main():
     else:
         if dataset_sha256(args.data) != run["data_sha256"]:
             parser.error("Evaluation dataset differs from the training dataset")
-        _, rows = split_data(args.data, run["seed"])
-        data = loader(
-            alignment.examples(rows[args.split][: args.limit]),
-            alignment.pad_id,
-            args.batch_size,
-        )
-        print(
-            json.dumps(
-                {"restore": score(model, data, device, alignment.pad_id)}, indent=2
-            )
-        )
+        export = args.predictions_jsonl is not None
+        _, rows = split_data(args.data, run["seed"], with_text=export)
+        records = rows[args.split][: args.limit]
+        tokens = [row[2] for row in records] if export else records
+        data = loader(alignment.examples(tokens), alignment.pad_id, args.batch_size)
+        predictions = [] if export else None
+        report = score(model, data, device, alignment.pad_id, predictions=predictions)
+        if export:
+            write_predictions(args.predictions_jsonl, args.split, records, predictions)
+        print(json.dumps({"restore": report}, indent=2))
 
 
 if __name__ == "__main__":

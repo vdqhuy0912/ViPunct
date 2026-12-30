@@ -39,18 +39,18 @@ def dataset_sha256(path):
     return digest.hexdigest()
 
 
-def split_data(path, seed):
+def split_data(path, seed, *, with_text=False):
     path = Path(path)
     if not path.is_dir():
         with path.open(encoding="utf8") as source:
-            return read_data(source, seed)
+            return read_data(source, seed, with_text=with_text)
     ids, data = {}, {}
     assigned = set()
     # Read evaluation splits first so overlaps fail before any training.
     seen = set()
     for name in ("dev", "test", "train"):
         with (path / f"{name}.jsonl").open(encoding="utf8") as source:
-            docs = read_docs(source, seen, strict=True)
+            docs = read_docs(source, seen, strict=True, with_text=with_text)
         if not docs or not assigned.isdisjoint(docs):
             raise ValueError(f"Empty split or overlapping doc_id in {name}")
         assigned.update(docs)
@@ -59,7 +59,7 @@ def split_data(path, seed):
     return ids, data
 
 
-def read_docs(source, seen, *, strict=False):
+def read_docs(source, seen, *, strict=False, with_text=False):
     docs = {}
     for line in source:
         if not line.strip():
@@ -72,12 +72,13 @@ def read_docs(source, seen, *, strict=False):
         if key in seen or not any(t.label != IGNORE for t in tokens):
             continue
         seen.add(key)
-        docs.setdefault(row["doc_id"], []).append(tokens)
+        item = (row["doc_id"], row["text"], tokens) if with_text else tokens
+        docs.setdefault(row["doc_id"], []).append(item)
     return docs
 
 
-def read_data(source, seed):
-    docs = read_docs(source, set())
+def read_data(source, seed, *, with_text=False):
+    docs = read_docs(source, set(), with_text=with_text)
     ids = split_ids(docs, seed)
     return ids, {
         name: [t for i in group for t in docs[i]] for name, group in ids.items()
