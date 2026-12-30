@@ -78,32 +78,51 @@ def export(path, meta, threads):
 
 
 def benchmark(meta, run, args):
-    import resource
-    from platform import machine
-
     import onnxruntime as ort
+
+    return measure_latency(
+        lambda text: predict(text, meta, run), args, ort.__version__, args.backend
+    )
+
+
+def benchmark_text(n):
+    return " ".join((["hôm", "nay", "trời", "đẹp", "tôi", "đi", "bộ", "về"] * n)[:n])
+
+
+def measure_latency(predict_text, args, runtime, backend):
+    import resource
+    import sys
+    from platform import machine
 
     result = {
         "arch": machine(),
-        "runtime": ort.__version__,
+        "runtime": runtime,
         "threads": args.threads,
-        "backend": args.backend,
+        "backend": backend,
         "runs": args.runs,
         "warmup": args.warmup,
         "latency_ms": {},
     }
     for n in args.lengths:
-        text = " ".join(
-            (["hôm", "nay", "trời", "đẹp", "tôi", "đi", "bộ", "về"] * n)[:n]
+        text = benchmark_text(n)
+        print(
+            f"CPU | length {n} | {args.warmup} warmup + {args.runs} runs",
+            file=sys.stderr,
+            flush=True,
         )
         times = []
         for i in range(args.warmup + args.runs):
             start = perf_counter_ns()
-            predict(text, meta, run)
+            predict_text(text)
             if i >= args.warmup:
                 times.append((perf_counter_ns() - start) / 1e6)
         result["latency_ms"][n] = dict(
             zip(["p50", "p95", "p99"], np.percentile(times, [50, 95, 99]).tolist())
+        )
+        print(
+            f"length {n} | p99 {result['latency_ms'][n]['p99']:.2f} ms",
+            file=sys.stderr,
+            flush=True,
         )
     result["peak_rss_native_units"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return result

@@ -128,3 +128,26 @@ uv run --locked --group phopunct python -m vipunct.phopunct predict \
 
 So `restore.model.macro_f1` với kết quả ViPunct-Medium trên cùng tập test.
 Để dùng checkpoint encoder đã tải sẵn, truyền `--backbone /duong/dan/model` khi train.
+
+### Đo độ trễ BamiBERT trên CPU
+
+Có thể giữ GPU đang bật trong notebook. Hai lệnh sau chỉ chạy suy luận trên CPU.
+Dùng lệnh đầu trước khi fine-tune để đo tốc độ với đầu BiLSTM–CRF khởi tạo
+ngẫu nhiên. Lệnh thứ hai dùng toàn bộ trọng số từ `best.pt`.
+
+```sh
+uv run --locked --group phopunct python -m vipunct.phopunct benchmark \
+  --backbone Qualcomm-AI-Research/BamiBERT --device cpu --threads 2 \
+  --lengths 32 64 128 256 --warmup 100 --runs 1000 > benchmark_pretrained.json
+
+uv run --locked --group phopunct python -m vipunct.phopunct benchmark \
+  --out artifacts/bamibert --device cpu --threads 2 \
+  --lengths 32 64 128 256 --warmup 100 --runs 1000 > benchmark_finetuned.json
+```
+
+Mỗi lượt đo xử lý một chuỗi tiếng Việt lặp lại như benchmark Medium, từ
+tách tiếng đến ghép dấu, bằng PyTorch FP32. Mô hình đã nạp sẵn và tokenizer
+đã có cache sau khi làm nóng. `latency_ms` ghi P50, P95 và P99 theo số tiếng
+đầu vào. `window_lengths` ghi số subword trong từng cửa sổ, gồm hai token
+đặc biệt. Nếu có nhiều cửa sổ, độ trễ tính cho cả chuỗi. So sánh các model
+trên cùng máy với cùng số luồng và độ dài đầu vào.

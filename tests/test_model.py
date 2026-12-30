@@ -62,3 +62,17 @@ def test_export(tmp_path):
         marks = [0] * n
         assert fp(ids, marks) == runner(model)(ids, marks)
         assert len(quant(ids, marks)) == n
+
+
+def test_latency_excludes_warmup(monkeypatch):
+    from types import SimpleNamespace
+
+    from vipunct import runtime
+
+    ticks = iter([0, 100, 101, 102, 105])
+    monkeypatch.setattr(runtime, "perf_counter_ns", lambda: next(ticks) * 1_000_000)
+    inputs = []
+    args = SimpleNamespace(threads=2, lengths=[4], warmup=1, runs=2)
+    report = runtime.measure_latency(inputs.append, args, "test", "test")
+    assert inputs == ["hôm nay trời đẹp"] * 3
+    assert report["latency_ms"][4] == {"p50": 2.0, "p95": 2.9, "p99": 2.98}

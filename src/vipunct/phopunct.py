@@ -10,6 +10,7 @@ import sys
 from contextlib import nullcontext
 from functools import lru_cache, partial
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import torch
 from torch import nn
@@ -27,7 +28,9 @@ from transformers import (
     get_linear_schedule_with_warmup,
 )
 
+from .cli import positive
 from .data import dataset_sha256, split_data
+from .runtime import benchmark_text, measure_latency, session
 from .text import IGNORE, render, tokenize
 from .train import hardware, metrics, save_atomic
 
@@ -163,6 +166,15 @@ def score(model, data, device, pad_id):
     return {"model": metrics(gold, pred), "unchanged": metrics(gold, [0] * len(gold))}
 
 
+def pretrained_encoder(backbone):
+    config = AutoConfig.from_pretrained(backbone)
+    encoder_options = (
+        {"add_pooling_layer": False} if config.model_type == "roberta" else {}
+    )
+    encoder = AutoModel.from_pretrained(backbone, config=config, **encoder_options)
+    return encoder, encoder_options
+
+
 def train(args, device):
     args.out.mkdir(parents=True, exist_ok=True)
     if (args.out / "best.pt").exists():
@@ -182,11 +194,24 @@ def train(args, device):
         f"{len(train_rows)} train paragraphs, {len(dev_rows)} dev paragraphs",
         flush=True,
     )
-    config = AutoConfig.from_pretrained(args.backbone)
-    encoder_options = (
-        {"add_pooling_layer": False} if config.model_type == "roberta" else {}
-    )
-    encoder = AutoModel.from_pretrained(args.backbone, config=config, **encoder_options)
+    encoder, encoder_options = pretrained_encoder(args.backbone)
+    source_layers = None
+    if args.encoder_layers is not None:
+        if encoder.config.model_type != "roberta":
+            raise ValueError(
+                "--encoder-layers requires a RoBERTa backbone such as BamiBERT"
+            )
+        layers = encoder.encoder.layer
+        count = args.encoder_layers
+        if not 2 <= count <= len(layers):
+            raise ValueError(f"--encoder-layers must be between 2 and {len(layers)}")
+        indices = [round(i * (len(layers) - 1) / (count - 1)) for i in range(count)]
+        encoder.encoder.layer = nn.ModuleList(layers[i] for i in indices)
+        encoder.config.num_hidden_layers = count
+        source_layers = [i + 1 for i in indices]
+        print(
+            f"Keeping {count}/{len(layers)} encoder layers {source_layers}", flush=True
+        )
     if args.gradient_checkpointing:
         encoder.gradient_checkpointing_enable()
     model = PhoPunct(encoder).to(device)
@@ -206,6 +231,8 @@ def train(args, device):
         "backbone": args.backbone,
         "encoder_options": encoder_options,
     }
+    if source_layers is not None:
+        manifest["encoder_source_layers"] = source_layers
     (args.out / "run.json").write_text(json.dumps(manifest, indent=2))
     best = -1
     for epoch in range(1, args.epochs + 1):
@@ -262,9 +289,133 @@ def predict(model, alignment, text, device):
     return render(text, row, labels)
 
 
+def load_checkpoint(path, device):
+    alignment = Alignment(
+        AutoTokenizer.from_pretrained(path, use_fast=(path / "tokenizer.json").exists())
+    )
+    run = json.loads((path / "run.json").read_text())
+    options = run.get("encoder_options", {})
+    if "add_pooling_layer" in run:  # Early BamiBERT runs stored this at the top level.
+        options = {"add_pooling_layer": run["add_pooling_layer"]}
+    encoder = AutoModel.from_config(AutoConfig.from_pretrained(path), **options)
+    model = PhoPunct(encoder)
+    model.load_state_dict(
+        torch.load(path / "best.pt", map_location="cpu", weights_only=True)
+    )
+    return model.to(device).eval(), alignment, run
+
+
+class EncoderOutput(nn.Module):
+    def __init__(self, encoder):
+        super().__init__()
+        self.encoder = encoder
+
+    def forward(self, input_ids, attention_mask):
+        return self.encoder(input_ids=input_ids, attention_mask=attention_mask)[0]
+
+
+class OnnxEncoder(nn.Module):
+    def __init__(self, engine):
+        super().__init__()
+        self.engine = engine
+
+    def forward(self, input_ids, attention_mask):
+        outputs = self.engine.run(
+            None,
+            {"input_ids": input_ids.numpy(), "attention_mask": attention_mask.numpy()},
+        )
+        return (torch.from_numpy(outputs[0]),)
+
+
+def quantized_encoder(encoder, threads):
+    import onnx
+    from onnxruntime.quantization import QuantType, quantize_dynamic
+
+    with TemporaryDirectory(prefix="vipunct-bamibert-") as temp:
+        fp32, int8 = Path(temp) / "encoder.onnx", Path(temp) / "encoder.int8.onnx"
+        ids = torch.zeros((1, 16), dtype=torch.long)
+        wrapper = EncoderOutput(encoder).eval()
+        with torch.no_grad():
+            torch.onnx.export(
+                wrapper,
+                (ids, torch.ones_like(ids, dtype=torch.bool)),
+                str(fp32),
+                input_names=["input_ids", "attention_mask"],
+                output_names=["hidden"],
+                dynamic_axes={
+                    name: {1: "length"}
+                    for name in ("input_ids", "attention_mask", "hidden")
+                },
+                opset_version=17,
+                dynamo=False,
+            )
+        quantize_dynamic(
+            fp32,
+            int8,
+            weight_type=QuantType.QInt8,
+            op_types_to_quantize=["MatMul"],
+            extra_options={"MatMulConstBOnly": True},
+        )
+        if not any(
+            node.op_type == "MatMulInteger" for node in onnx.load(int8).graph.node
+        ):
+            raise RuntimeError("No encoder matrix multiplications were quantized")
+        return OnnxEncoder(session(int8, threads))
+
+
+def benchmark(args, device):
+    if args.backbone:
+        torch.manual_seed(42)
+        alignment = Alignment(AutoTokenizer.from_pretrained(args.backbone))
+        encoder, _ = pretrained_encoder(args.backbone)
+        model = PhoPunct(encoder).to(device).eval()
+        backbone = args.backbone
+    else:
+        model, alignment, run = load_checkpoint(args.out, device)
+        backbone = run["backbone"]
+
+    runtime = torch.__version__
+    backend = "torch-fp32"
+    if args.backend == "int8":
+        import onnxruntime
+
+        model.encoder = quantized_encoder(model.encoder, args.threads)
+        runtime = onnxruntime.__version__
+        backend = "onnx-int8-encoder+torch-fp32-head"
+
+    result = measure_latency(
+        lambda text: predict(model, alignment, text, device), args, runtime, backend
+    )
+    result.update(
+        backbone=backbone,
+        checkpoint=str(args.out / "best.pt") if args.out else None,
+        device=str(device),
+        batch_size=1,
+        window_lengths={
+            n: [len(ids) for ids, _, _ in alignment.chunks(tokenize(benchmark_text(n)))]
+            for n in args.lengths
+        },
+    )
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    bench = commands.add_parser("benchmark")
+    source = bench.add_mutually_exclusive_group(required=True)
+    source.add_argument("--out", type=Path, help="Directory containing best.pt")
+    source.add_argument(
+        "--backbone", help="Pretrained encoder with a random BiLSTM-CRF head"
+    )
+    bench.add_argument("--device", choices=["cpu"], default="cpu")
+    bench.add_argument("--backend", choices=["fp32", "int8"], default="fp32")
+    bench.add_argument("--threads", type=positive, default=2)
+    bench.add_argument("--runs", type=positive, default=1000)
+    bench.add_argument("--warmup", type=positive, default=100)
+    bench.add_argument(
+        "--lengths", nargs="+", type=positive, default=[32, 64, 128, 256]
+    )
     for name in ("train", "evaluate", "predict"):
         p = commands.add_parser(name)
         p.add_argument("--out", type=Path, default=Path("artifacts/phopunct"))
@@ -277,6 +428,11 @@ def main():
             )
         if name == "train":
             p.add_argument("--backbone", default=BAMIBERT)
+            p.add_argument(
+                "--encoder-layers",
+                type=positive,
+                help="Keep this many evenly spaced RoBERTa layers before fine-tuning",
+            )
             p.add_argument("--epochs", type=int, default=8)
             p.add_argument("--learning-rate", type=float, default=2e-5)
             p.add_argument("--seed", type=int, default=42)
@@ -294,28 +450,17 @@ def main():
         parser.error(
             "Batch size, limit, epochs, learning rate and log interval must be positive"
         )
-    torch.set_num_threads(2)
+    torch.set_num_threads(getattr(args, "threads", 2))
     selected = args.device
     if selected == "auto":
         selected = "cuda" if torch.cuda.is_available() else "cpu"
     device, _ = hardware(selected, "fp32")
     if args.command == "train":
         return train(args, device)
-    alignment = Alignment(
-        AutoTokenizer.from_pretrained(
-            args.out, use_fast=(args.out / "tokenizer.json").exists()
-        )
-    )
-    run = json.loads((args.out / "run.json").read_text())
-    encoder = AutoModel.from_config(
-        AutoConfig.from_pretrained(args.out),
-        **run.get("encoder_options", {}),
-    )
-    model = PhoPunct(encoder).to(device)
-    model.load_state_dict(
-        torch.load(args.out / "best.pt", map_location="cpu", weights_only=True)
-    )
-    model.eval()
+    if args.command == "benchmark":
+        print(json.dumps(benchmark(args, device), indent=2))
+        return
+    model, alignment, run = load_checkpoint(args.out, device)
     if args.command == "predict":
         print(predict(model, alignment, args.text, device))
     else:
