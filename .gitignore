@@ -15,3 +15,5 @@ data/wiki_vi/
 *.safetensors
 
 data/wiki_vi_expanded/
+data/vi_punct_diverse/
+data/vi_punct_diverse_novels/

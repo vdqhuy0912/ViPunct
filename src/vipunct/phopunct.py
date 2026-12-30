@@ -290,14 +290,38 @@ def predict(model, alignment, text, device):
 
 
 def load_checkpoint(path, device):
-    alignment = Alignment(
-        AutoTokenizer.from_pretrained(path, use_fast=(path / "tokenizer.json").exists())
-    )
+    missing = [
+        name
+        for name in ("best.pt", "config.json", "run.json")
+        if not (path / name).is_file()
+    ]
+    if missing:
+        raise FileNotFoundError(
+            f"Incomplete PhoPunct checkpoint at {path.resolve()}. "
+            f"Missing: {', '.join(missing)}. Pass --out with the full training output directory."
+        )
     run = json.loads((path / "run.json").read_text())
+    config = AutoConfig.from_pretrained(path)
+    use_fast = (path / "tokenizer.json").is_file()
+    try:
+        tokenizer = AutoTokenizer.from_pretrained(path, use_fast=use_fast)
+    except (OSError, TypeError, AttributeError) as exc:
+        if (
+            config.model_type != "roberta"
+            or use_fast
+            or all((path / name).is_file() for name in ("vocab.json", "merges.txt"))
+        ):
+            raise
+        raise FileNotFoundError(
+            f"Missing tokenizer files in {path.resolve()}. Restore tokenizer.json "
+            "and tokenizer_config.json from the original training output, or "
+            f"recover the tokenizer from {run['backbone']} used for training."
+        ) from exc
+    alignment = Alignment(tokenizer)
     options = run.get("encoder_options", {})
     if "add_pooling_layer" in run:  # Early BamiBERT runs stored this at the top level.
         options = {"add_pooling_layer": run["add_pooling_layer"]}
-    encoder = AutoModel.from_config(AutoConfig.from_pretrained(path), **options)
+    encoder = AutoModel.from_config(config, **options)
     model = PhoPunct(encoder)
     model.load_state_dict(
         torch.load(path / "best.pt", map_location="cpu", weights_only=True)

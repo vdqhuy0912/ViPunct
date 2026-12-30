@@ -5,6 +5,7 @@ import unicodedata
 from dataclasses import dataclass
 
 MARKS = ("", ",", ".")
+EXTENDED_MARKS = (*MARKS, "?", ":", "!")
 IGNORE = -100
 
 # Keep internal punctuation in structured tokens. Trailing marks belong to gaps.
@@ -25,7 +26,7 @@ class Token:
     label: int
 
 
-def tokenize(text):
+def tokenize(text, *, marks=MARKS):
     words = list(WORD.finditer(text))
     tokens = []
     for i, word in enumerate(words):
@@ -33,11 +34,11 @@ def tokenize(text):
         gap = text[word.end() : stop]
         mark = gap.rstrip()
         # Freeze ambiguous gaps (quotes, ellipses, other punctuation, etc.).
-        editable = mark in MARKS and not word.group().endswith(".")
+        editable = mark in marks and not word.group().endswith(".")
         if not gap and stop < len(text):
             editable = False
         key = unicodedata.normalize("NFC", word.group()).lower()
-        tokens.append(Token(key, word.end(), MARKS.index(mark) if editable else IGNORE))
+        tokens.append(Token(key, word.end(), marks.index(mark) if editable else IGNORE))
     return tokens
 
 
