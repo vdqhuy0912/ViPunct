@@ -4,7 +4,7 @@ import random
 from collections import Counter
 from pathlib import Path
 
-from .text import IGNORE, tokenize, windows
+from .text import IGNORE, MARKS, tokenize, windows
 
 MODES = (
     "restore",
@@ -39,18 +39,20 @@ def dataset_sha256(path):
     return digest.hexdigest()
 
 
-def split_data(path, seed, *, with_text=False):
+def split_data(path, seed, *, with_text=False, marks=MARKS):
     path = Path(path)
     if not path.is_dir():
         with path.open(encoding="utf8") as source:
-            return read_data(source, seed, with_text=with_text)
+            return read_data(source, seed, with_text=with_text, marks=marks)
     ids, data = {}, {}
     assigned = set()
     # Read evaluation splits first so overlaps fail before any training.
     seen = set()
     for name in ("dev", "test", "train"):
         with (path / f"{name}.jsonl").open(encoding="utf8") as source:
-            docs = read_docs(source, seen, strict=True, with_text=with_text)
+            docs = read_docs(
+                source, seen, strict=True, with_text=with_text, marks=marks
+            )
         if not docs or not assigned.isdisjoint(docs):
             raise ValueError(f"Empty split or overlapping doc_id in {name}")
         assigned.update(docs)
@@ -59,13 +61,13 @@ def split_data(path, seed, *, with_text=False):
     return ids, data
 
 
-def read_docs(source, seen, *, strict=False, with_text=False):
+def read_docs(source, seen, *, strict=False, with_text=False, marks=MARKS):
     docs = {}
     for line in source:
         if not line.strip():
             continue
         row = json.loads(line)
-        tokens = tokenize(row["text"])
+        tokens = tokenize(row["text"], marks=marks)
         key = tuple(t.key for t in tokens)
         if strict and key in seen:
             raise ValueError(f"Duplicate paragraph in explicit splits: {row['doc_id']}")
@@ -77,8 +79,8 @@ def read_docs(source, seen, *, strict=False, with_text=False):
     return docs
 
 
-def read_data(source, seed, *, with_text=False):
-    docs = read_docs(source, set(), with_text=with_text)
+def read_data(source, seed, *, with_text=False, marks=MARKS):
+    docs = read_docs(source, set(), with_text=with_text, marks=marks)
     ids = split_ids(docs, seed)
     return ids, {
         name: [t for i in group for t in docs[i]] for name, group in ids.items()

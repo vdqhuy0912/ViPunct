@@ -5,6 +5,7 @@ import unicodedata
 from dataclasses import dataclass
 
 MARKS = ("", ",", ".")
+ASR_MARKS = (*MARKS, "?")
 EXTENDED_MARKS = (*MARKS, "?", ":", "!")
 IGNORE = -100
 
@@ -42,13 +43,13 @@ def tokenize(text, *, marks=MARKS):
     return tokens
 
 
-def render(text, tokens, labels):
+def render(text, tokens, labels, *, marks=MARKS):
     parts = []
     cursor = 0
     for t, label in zip(tokens, labels, strict=True):
         if t.label == IGNORE:
             continue
-        parts.extend((text[cursor : t.end], MARKS[label]))
+        parts.extend((text[cursor : t.end], marks[label]))
         cursor = t.end + int(t.label != 0)
         if label == 0 and cursor < len(text) and not text[cursor].isspace():
             parts.append(" ")

@@ -129,3 +129,55 @@ uv run --locked python -m vipunct.build_diverse \
   --novels data/raw/wikisource_novels.jsonl \
   --out data/vi_punct_diverse_novels
 ```
+
+## ViPunct ASR v2
+
+Mô hình dự đoán NONE, COMMA, PERIOD và QUESTION. Bộ dữ liệu giữ văn bản gốc
+đã chuẩn hóa chữ thường để tạo nhãn. Đầu vào encoder chỉ gồm khóa token.
+Quy tắc đổi dấu chấm than đơn sau chữ hoặc số thành dấu chấm khi theo sau
+là khoảng trắng hoặc hết đoạn. Giữ các khoảng có dấu hai chấm, chấm phẩy,
+cụm dấu phức tạp ngoài loss. Giữ các split từ vi_punct_diverse_novels.
+
+Nguồn bổ sung gồm [5CD-AI Vietnamese Multi-turn Chat Alpaca](https://huggingface.co/datasets/5CD-AI/Vietnamese-Multi-turn-Chat-Alpaca)
+(Apache-2.0). Chia theo mã hội thoại, lọc câu hỏi và ghép với câu trả lời
+cùng lượt nếu phù hợp. Có rút ngắn câu trả lời dài. Tập conversation là
+hội thoại dạng văn bản. Với [lamhieu NaturalQA dialogue vi](https://huggingface.co/datasets/lamhieu/naturalqa_dialogue_vi)
+(thẻ MIT trên Hugging Face, nguồn gốc trước đó chưa rõ), chỉ thêm các truy vấn
+có từ nghi vấn vào train, suy ra dấu hỏi cuối câu. Trường corpus có giá trị
+naturalqa_weak cho nhóm này. Có thể có nhãn sai với câu hỏi gián tiếp.
+Mã nguồn lọc trùng theo toàn bộ chuỗi token, cả phần hỏi và đáp của Chat Alpaca.
+Các bản quyền và thông tin ghi công của bộ gốc áp dụng theo từng nguồn ở trên.
+
+### Tạo dữ liệu ASR từ bản clone mới
+
+Chạy từ gốc repo trên Linux hoặc macOS với Bash, curl và uv. Script tự tải
+nguồn nếu thiếu, dùng Python 3.12 và PyArrow, dùng lại các tập đã có và tạo
+thư mục mới `data/vi_punct_asr_v2/`. Khi cần chạy lại, chỉ định `--out` khác
+hoặc di chuyển thư mục đầu ra cũ. Tatoeba và Wikisource có thể cập nhật
+theo thời gian, kiểm tra mã băm bộ gốc và tệp đầu ra trong `stats.json`.
+
+```bash
+bash scripts/build_asr.sh
+```
+
+Bỏ nhóm câu hỏi suy ra bằng lệnh dưới đây. Tùy chọn này bỏ luôn yêu cầu
+đủ 50.000 dấu hỏi trong train.
+
+```bash
+bash scripts/build_asr.sh --no-weak --out data/vi_punct_asr_v2_strict
+```
+
+Mỗi dòng trong train.jsonl, dev.jsonl và test.jsonl có `doc_id`, `corpus`,
+`source`, `text` (câu chuẩn), `input` (các token chữ thường cách nhau một
+khoảng trắng) và `labels` (một nhãn sau mỗi token). Giá trị 0 là không dấu,
+1 là dấu phẩy, 2 là dấu chấm, 3 là dấu hỏi. Bỏ qua -100 khi chấm điểm
+hoặc tính loss. Giữ các ký tự bên trong token như số thập phân và giờ.
+Ví dụ rút gọn cho một câu hỏi có lời đáp.
+
+```json
+{"text":"bạn đi đâu? mình đi học.","input":"bạn đi đâu mình đi học","labels":[0,0,3,0,0,2]}
+```
+
+Đọc trực tiếp hai trường `input` và `labels` khi dùng ở dự án khác.
+Trong repo này, dùng `split_data(path, 42, marks=ASR_MARKS)` để sinh lại
+nhãn từ trường `text`. Bộ đọc mặc định của trainer cũ chỉ nhận phẩy và chấm.
